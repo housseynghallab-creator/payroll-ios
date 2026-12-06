@@ -1,0 +1,79 @@
+# Payroll — iOS build pipeline for Codemagic (cloud Mac).
+#
+# Manual prerequisites (see README-TESTFLIGHT-STEPS.md):
+#   1. Apple Developer Program membership (owner, already active).
+#   2. The App Store Connect API key (.p8) already in Codemagic as the
+#      environment variable group "app_store_connect":
+#         APP_STORE_CONNECT_ISSUER_ID       (from App Store Connect)
+#         APP_STORE_CONNECT_KEY_IDENTIFIER  (the key's ID)
+#         APP_STORE_CONNECT_PRIVATE_KEY     (full contents of the .p8 file)
+#      The build scripts and the publishing step below read those
+#      variables — no secrets live in this file.
+#   3. Register the bundle ID com.housseyn.payroll in the Apple Developer
+#      account, and create the app record with that bundle ID in App
+#      Store Connect (owner creates it once; uploads need a home).
+#      If com.housseyn.payroll is already taken, change BUNDLE_ID below
+#      to com.housseyn.payrollapp and use that ID in steps 3-4 too.
+#   4. Add this repo to Codemagic (Add application -> GitHub ->
+#      housseynghallab/payroll-ios). Codemagic reads this file
+#      automatically.
+#
+# The project is a native SwiftUI app (SwiftData, no packages, no
+# CocoaPods): build the .xcodeproj directly.
+
+workflows:
+  ios-testflight:
+    name: Payroll iOS — TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      # Code signing is handled by the "Set up code signing" script
+      # below (app-store-connect fetch-signing-files --create), which
+      # creates the distribution certificate and provisioning profile
+      # on first run. Do NOT add an environment.ios_signing block here:
+      # Codemagic's built-in signing only fetches existing profiles and
+      # fails the build with "No matching profiles found" before the
+      # scripts get a chance to create them.
+      groups:
+        - app_store_connect
+      vars:
+        BUNDLE_ID: com.housseyn.payroll
+        XCODE_PROJECT: Payroll.xcodeproj
+        XCODE_SCHEME: Payroll
+      xcode: latest
+    scripts:
+      - name: Set up code signing
+        script: |
+          export APP_STORE_CONNECT_KEY_IDENTIFIER="5LVRV8ZAPR"
+          export APP_STORE_CONNECT_ISSUER_ID="e95b4dbc-69d5-45d9-a38f-5175966ba6cb"
+          if [ -n "$CERTIFICATE_PRIVATE_KEY" ]; then echo "CERTIFICATE_PRIVATE_KEY present (length ${#CERTIFICATE_PRIVATE_KEY})"; else echo "CERTIFICATE_PRIVATE_KEY MISSING in build environment"; fi
+          echo "KEY_IDENTIFIER check: $(printf '%s' "$APP_STORE_CONNECT_KEY_IDENTIFIER" | sed 's/./& /g')"
+          echo "ISSUER_ID check: $(printf '%s' "$APP_STORE_CONNECT_ISSUER_ID" | sed 's/./& /g')"
+          echo "ASC_PRIVATE_KEY length: $(printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | wc -c | tr -d ' ')"
+          echo "ASC_PRIVATE_KEY first line: $(printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | head -n 1)"
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" \
+            --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: Build the IPA
+        script: |
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"
+      # Publishing is a script step, NOT Codemagic's built-in
+      # publishing block: the built-in block can resolve the key id
+      # from an empty group variable and fail in altool even after
+      # signing succeeds. Here the two identifiers are pinned again
+      # (public values, not secrets); only the .p8 comes from the
+      # group. Lands in TestFlight only — App Store release stays a
+      # manual decision in App Store Connect after testing.
+      - name: Publish to TestFlight
+        script: |
+          export APP_STORE_CONNECT_KEY_IDENTIFIER="5LVRV8ZAPR"
+          export APP_STORE_CONNECT_ISSUER_ID="e95b4dbc-69d5-45d9-a38f-5175966ba6cb"
+          app-store-connect publish --testflight \
+            --path "build/ios/ipa/*.ipa"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
